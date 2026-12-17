@@ -33,9 +33,31 @@ bool items_supported_for_age(uintptr_t actor, const char *name) {
 
 void items_update(uintptr_t pouch, uintptr_t actor, unsigned observed[2], bool refill,
                   unsigned generation) {
+#ifdef HCM_ITEMS_DIAG
+    static unsigned items_diag;
+    bool trace = refill && items_diag < 24;
+    if (trace) ++items_diag;
+#endif
     if (generation != save_epoch() || !pouch || !singleton(0x84C9E2A8) ||
-        !pointer(game(0x84EB6888))) return;
+        !pointer(game(0x84EB6888))) {
+#ifdef HCM_ITEMS_DIAG
+        if (trace) {
+            unsigned flags = (generation != save_epoch()) | (!pouch ? 2 : 0) |
+                             (!singleton(0x84C9E2A8) ? 4 : 0) |
+                             (!pointer(game(0x84EB6888)) ? 8 : 0);
+            debug_hex("[hyrule] items early flags ", flags);
+            debug_hex("[hyrule] items early pouch ", pouch);
+        }
+#endif
+        return;
+    }
     bool child = ((unsigned (*)(uintptr_t))game(GAME_child_link))(actor) != 0;
+#ifdef HCM_ITEMS_DIAG
+    if (trace) {
+        debug_hex("[hyrule] items enter actor ", actor);
+        debug_hex("[hyrule] items enter child ", (uintptr_t)child);
+    }
+#endif
     if (generation != save_epoch()) return;
     unsigned age = child ? CHILD : ADULT;
     // Native inventory getters can trigger a reload. Keep acquisition evidence
@@ -50,6 +72,11 @@ void items_update(uintptr_t pouch, uintptr_t actor, unsigned observed[2], bool r
         const char *name = ammo[i].name;
         int amount = count(pouch, name);
         if (generation != save_epoch()) return;
+#ifdef HCM_ITEMS_DIAG
+        if (trace && i == 1) {
+            debug_hex("[hyrule] items bomb amount ", (uintptr_t)amount);
+        }
+#endif
         if (amount < 0) continue;
         unsigned mask = 1u << i;
         // These tools can be removed by Item Manager. Cached ammunition
@@ -77,9 +104,20 @@ void items_update(uintptr_t pouch, uintptr_t actor, unsigned observed[2], bool r
         int cap = ((int (*)(uintptr_t, const char **, unsigned, uintptr_t))game(GAME_ammo_capacity))(
             pouch, &name, 0, 0);
         if (generation != save_epoch()) return;
+#ifdef HCM_ITEMS_DIAG
+        if (trace && i == 1) {
+            debug_hex("[hyrule] items bomb owned ", (uintptr_t)(owned & mask));
+            debug_hex("[hyrule] items bomb cap ", (uintptr_t)cap);
+        }
+#endif
         if (cap <= amount || cap > 999) continue;
         typedef unsigned (*Give)(uintptr_t, const char **, unsigned, int, unsigned,
                                  unsigned, unsigned, unsigned, unsigned);
+#ifdef HCM_ITEMS_DIAG
+        if (trace && i == 1) {
+            debug_hex("[hyrule] items bomb give ", (uintptr_t)(cap - amount));
+        }
+#endif
         ((Give)game(GAME_give_ammo))(pouch, &name, 0, cap - amount, 0, 0, 0, 0, 0);
         if (generation != save_epoch()) return;
     }

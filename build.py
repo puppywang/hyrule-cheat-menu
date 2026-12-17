@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import os
 from pathlib import Path
 import re
 import struct
@@ -121,12 +122,13 @@ def build_module(zig, output, header):
         objects = []
         for source in ("start.S", "geometry_call.S", "combat_hook.S", "free_camera_hook.S", "guest.c", "menu.c", "overlay.c", "travel.c", "travel_runtime.c",
                        "preferences.c", "storage.c", "memory.c", "flight.c", "landing.c", "noclip.c", "items.c", "ammo_guard.c", "wallet.c", "geometry.c", "recovery.c", "movement_safety.c", "travel_access.c", "save_guard.c",
-                       "combat.c", "free_camera.c", "grass_drop.c", "inventory.c", "inventory_catalog.c"):
+                       "combat.c", "free_camera.c", "grass_drop.c", "inventory.c", "inventory_catalog.c",
+                       "sdk_fixed.c"):
             obj = Path(temporary) / (source + ".o")
             subprocess.run([
                 zig, "cc", "-target", "aarch64-linux-none", "-O2", "-fPIC", "-fvisibility=hidden",
                 "-ffreestanding", "-fno-math-errno", "-fno-stack-protector", "-fno-unwind-tables", "-mcpu=cortex_a78",
-                "-fno-asynchronous-unwind-tables", "-Wall", "-Wextra", "-Werror", "-I", temporary, "-c",
+                "-fno-asynchronous-unwind-tables", "-Wall", "-Wextra", "-Werror", *os.environ.get("HCM_CFLAGS", "").split(), "-I", temporary, "-c",
                 str(ROOT / "src" / source), "-o", str(obj),
             ], check=True)
             objects.append(str(obj))

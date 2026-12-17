@@ -4,6 +4,12 @@
 _start:
     ret
     .word mod0 - _start
+    .space 8
+
+.globl hyrule_spin
+.hidden hyrule_spin
+hyrule_spin:
+    b .
 
 .section .rodata.mod0,"a",%progbits
 .balign 4
@@ -17,5 +23,7 @@ mod0:
 
 .section .bss.rtld,"aw",%nobits
 .balign 16
+.globl module_object
+.hidden module_object
 module_object:
     .space 0x400

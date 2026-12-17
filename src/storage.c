@@ -42,7 +42,18 @@ static bool initialize(void) {
         debug_log("[hyrule] filesystem exports unavailable; session preferences only\n");
         return false;
     }
-    if (fs.mount("hcm")) {
+    uint32_t mount_rc = fs.mount("hcm");
+    debug_hex("[hyrule] fs mount rc ", (uintptr_t)mount_rc);
+    if (mount_rc) {
+        uint32_t (*mount_debug)(const char *) =
+            (void *)runtime_symbol("_ZN2nn2fs19MountSdCardForDebugEPKc");
+        debug_hex("[hyrule] fs mount debug sym ", (uintptr_t)mount_debug);
+        if (mount_debug) {
+            mount_rc = mount_debug("hcm");
+            debug_hex("[hyrule] fs mount debug rc ", (uintptr_t)mount_rc);
+        }
+    }
+    if (mount_rc) {
         status = "No SD storage. Favorites are session-only.";
         debug_log("[hyrule] SD mount refused; session preferences only\n");
         return false;

@@ -46,12 +46,43 @@ void inventory_reset(void) {
 }
 
 static bool current(uintptr_t pouch, uintptr_t actor, unsigned epoch) {
+#if HCM_DIAG
+    bool epoch_open = epoch == save_epoch();
+    bool pouch_mapped = pouch && mapped(pouch, 0x3bc8, 1);
+    bool actor_mapped = actor && mapped(actor, 0x278, 1);
+    bool pouch_singleton = pouch && pouch == singleton(0x84C9E0D0);
+    bool world_singleton = singleton(0x84C9E2A8) != 0;
+    bool world_pointer = pointer(game(0x84EB6888)) != 0;
+    bool safe = world_safe();
+    bool ok = epoch_open && pouch && actor && pouch_mapped && actor_mapped &&
+        pouch_singleton && world_singleton && world_pointer && safe && epoch == save_epoch();
+    if (!ok) {
+        static unsigned diag_count;
+        if (diag_count < 8) {
+            ++diag_count;
+            unsigned flags = (!epoch_open) | (!pouch ? 2 : 0) | (!actor ? 4 : 0) |
+                (!pouch_mapped ? 8 : 0) | (!actor_mapped ? 0x10 : 0) |
+                (!pouch_singleton ? 0x20 : 0) | (!world_singleton ? 0x40 : 0) |
+                (!world_pointer ? 0x80 : 0) | (!safe ? 0x100 : 0);
+            debug_hex("[hyrule] inv current flags ", flags);
+            debug_hex("[hyrule] inv current pouch ", pouch);
+            debug_hex("[hyrule] inv current actor ", actor);
+            debug_hex("[hyrule] inv current epoch ", epoch);
+            debug_hex("[hyrule] inv current saveepoch ", save_epoch());
+            if (diag_count == 1) {
+                memory_diag(pouch, 0x3bc8, 1);
+                memory_diag(actor, 0x278, 1);
+            }
+        }
+    }
+    return ok;
+#else
     return epoch == save_epoch() && pouch && actor &&
         mapped(pouch, 0x3bc8, 1) && mapped(actor, 0x278, 1) &&
         pouch == singleton(0x84C9E0D0) && singleton(0x84C9E2A8) &&
         pointer(game(0x84EB6888)) && world_safe() && epoch == save_epoch();
+#endif
 }
-
 static int item_count(uintptr_t pouch, const char *name) {
     return ((int (*)(uintptr_t, const char **, unsigned, unsigned))game(GAME_ammo_count))(
         pouch, &name, 0, 0);

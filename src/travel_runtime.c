@@ -95,6 +95,53 @@ static bool known_scene(const char *scene, unsigned age) {
     return false;
 }
 
+static void travel_source_diag(uintptr_t actor, uintptr_t data) {
+#if HCM_DIAG
+    static unsigned diag_count;
+    if (!actor || diag_count >= 4) return;
+    ++diag_count;
+    unsigned age = !((unsigned (*)(uintptr_t))game(GAME_child_link))(actor);
+    const char *scene = read_text(data, 0x1d6189da);
+    debug_log("[hyrule] travel source scene follows:\n");
+    debug_log(scene ? scene : "(null)");
+    debug_log("\n");
+    debug_hex("[hyrule] travel source known ", (uintptr_t)known_scene(scene, age));
+    debug_hex("[hyrule] travel source age ", age);
+    debug_hex("[hyrule] travel ground result ", (uintptr_t)player_on_ground(actor));
+    uintptr_t components = pointer(actor + 0x270);
+    uintptr_t physics = components ? pointer(components + 0x50) : 0;
+    uintptr_t controller = physics ? pointer(physics + 0x20) : 0;
+    uintptr_t handle = controller ? pointer(controller + 0x10) : 0;
+    uintptr_t cct = handle ? pointer(handle + 8) : 0;
+    debug_hex("[hyrule] tg components ", components);
+    debug_hex("[hyrule] tg physics ", physics);
+    debug_hex("[hyrule] tg controller ", controller);
+    debug_hex("[hyrule] tg handle ", handle);
+    debug_hex("[hyrule] tg cct ", cct);
+    if (!cct) return;
+    debug_hex("[hyrule] tg vtable ok ", (uintptr_t)(pointer(cct) == game(0x84c54f10)));
+    uintptr_t body = pointer(cct + 0x38);
+    debug_hex("[hyrule] tg body ", body);
+    debug_hex("[hyrule] tg body mapped ", (uintptr_t)(body && mapped(body + 0x1d0, 2, 1)));
+    if (diag_count == 1 && body) memory_diag(body + 0x1d0, 2, 1);
+    if (body) debug_hex("[hyrule] tg wetbits ", (uintptr_t)*(const uint16_t *)(body + 0x1d0));
+    uintptr_t states = pointer(cct + 0x48);
+    debug_hex("[hyrule] tg states ", states);
+    debug_hex("[hyrule] tg states mapped ", (uintptr_t)(states && mapped(states, 0x60, 1)));
+    if (diag_count == 1 && states) memory_diag(states, 0x60, 1);
+    if (!states) return;
+    unsigned index = *(const unsigned *)(states + 0x58);
+    uintptr_t state = index <= 2 ? pointer(states + 0x40 + index * 8) : 0;
+    debug_hex("[hyrule] tg state index ", index);
+    debug_hex("[hyrule] tg state ", state);
+    debug_hex("[hyrule] tg state mapped ", (uintptr_t)(state && mapped(state, 0x14, 1)));
+    if (state) debug_hex("[hyrule] tg state airborne ", (uintptr_t)*(const unsigned *)(state + 0x10));
+#else
+    (void)actor;
+    (void)data;
+#endif
+}
+
 static Location current_location(uintptr_t actor, uintptr_t data) {
     Location result = {0};
     if (!actor) return result;
@@ -284,6 +331,7 @@ void travel_update(Menu *menu, uintptr_t actor, bool safe, bool paused, bool sup
         // Return anchor. Clipped and arbitrary airborne sources still need the
         // acknowledged Noclip handoff or grounded recovery first.
         if (!trip.source.valid && !(safe && trip.source.scene[0] && player_in_water(actor))) {
+            travel_source_diag(actor, data);
             cancel(menu, "Stand on safe ground before travelling."); return;
         }
         trip.changing_age = trip.source.age != trip.target.age;

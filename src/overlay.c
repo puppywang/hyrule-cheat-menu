@@ -1,10 +1,10 @@
 #include "guest.h"
 
 enum {
-    WIDTH = 420, HEIGHT = 288, MAX_SCALE = 6, FRAME_COUNT = 3,
+    WIDTH = 420, HEIGHT = 288, MAX_SCALE = 3, FRAME_COUNT = 3,
     BYTES_PER_FRAME = ((WIDTH * HEIGHT * MAX_SCALE * MAX_SCALE * 4 + 4095) / 4096) * 4096,
     COMMAND_BYTES = 4096, FRAME_STRIDE = BYTES_PER_FRAME + COMMAND_BYTES, MAX_TEXTURES = 8,
-    MAX_WIDTH = 5120, MAX_HEIGHT = 2160, BACKGROUND_OFFSET = FRAME_COUNT * FRAME_STRIDE,
+    MAX_WIDTH = 2560, MAX_HEIGHT = 1440, BACKGROUND_OFFSET = FRAME_COUNT * FRAME_STRIDE,
     READBACK_OFFSET = BACKGROUND_OFFSET + MAX_WIDTH * MAX_HEIGHT * 4,
     BACKING_BYTES = READBACK_OFFSET + BYTES_PER_FRAME,
     RGBA8 = 0x25, RGBX8_SRGB = 0x37, RGBA8_SRGB = 0x38, RGB10A2 = 0x3d,
@@ -46,6 +46,7 @@ static struct {
 } nvn;
 
 static uint8_t *backing;
+static _Alignas(4096) uint8_t backing_store[32190464];
 static _Alignas(16) uint8_t pool[512], syncs[FRAME_COUNT][128], readback_sync[128];
 static _Alignas(16) uint8_t commands[FRAME_COUNT][512], controls[FRAME_COUNT][COMMAND_BYTES];
 static unsigned next_frame;
@@ -57,6 +58,7 @@ static uint64_t gpu_address;
 static uint8_t *cpu_address;
 static uint64_t last_surface;
 static uint32_t published;
+volatile unsigned overlay_present_ticks;
 static unsigned panel_lock, panel_available, panel_experimental;
 static Menu panel_menu;
 static unsigned capture_request, capture_done, capture_serial;
@@ -68,6 +70,8 @@ static struct {
 } background;
 static bool surface_reported;
 static void *overlay_device;
+static void *graphics_device;
+static unsigned nvn_ready, install_busy, retry_logged, retry_count;
 static struct {
     const void *builder;
     void *window;
@@ -547,15 +551,31 @@ static void draw_overlay(void *queue, void *texture, Rect crop, int format, uint
                          unsigned request) {
     unsigned alpha = flags & 255;
     bool capture = request && request != __atomic_load_n(&capture_done, __ATOMIC_RELAXED);
+    {
+        static int draw_log;
+        if (!draw_log && (alpha || capture)) {
+            draw_log = 1;
+            debug_hex("[hyrule] draw first alpha ", (uintptr_t)alpha);
+            debug_hex("[hyrule] draw first capture ", (uintptr_t)capture);
+        }
+    }
     bool restore = request && !capture && background.queue == queue && background.format == format &&
                    background.crop.x == crop.x && background.crop.y == crop.y &&
                    background.crop.width == crop.width && background.crop.height == crop.height;
     int scale = crop.height / 360;
     if (scale > crop.width / 640) scale = crop.width / 640;
     if (scale > MAX_SCALE) scale = MAX_SCALE;
-    if (scale < 1) return;
+    if (scale < 1) {
+        static int scale_log;
+        if (!scale_log) { scale_log = 1; debug_log("[hyrule] draw bail scale\n"); }
+        return;
+    }
     unsigned frame = next_frame;
-    if (submitted[frame] && nvn.sync_wait(syncs[frame], 0) > 1) return;
+    if (submitted[frame] && nvn.sync_wait(syncs[frame], 0) > 1) {
+        static int sync_log;
+        if (!sync_log) { sync_log = 1; debug_log("[hyrule] draw bail sync busy\n"); }
+        return;
+    }
     next_frame = (frame + 1) % FRAME_COUNT;
     size_t offset = (size_t)frame * FRAME_STRIDE;
     int width = WIDTH * scale, height = HEIGHT * scale;
@@ -615,10 +635,16 @@ static void draw_overlay(void *queue, void *texture, Rect crop, int format, uint
     nvn.barrier(cmd, 3);
     nvn.fence(cmd, syncs[frame], 0, 0);
     uint64_t command = nvn.end(cmd);
-    if (!command) return;
+    if (!command) {
+        static int endfail;
+        if (!endfail) { endfail = 1; debug_log("[hyrule] draw cmd end zero\n"); }
+        return;
+    }
     nvn.submit(queue, 1, &command);
     submitted[frame] = true;
     if (capture) {
+        static int capdone_log;
+        if (!capdone_log) { capdone_log = 1; debug_log("[hyrule] capture submitted+done\n"); }
         background.queue = queue;
         background.crop = crop;
         background.format = format;
@@ -629,6 +655,23 @@ static void draw_overlay(void *queue, void *texture, Rect crop, int format, uint
 }
 
 static void present(void *queue, void *window, int index) {
+    ++overlay_present_ticks;
+    static int p_log; if (!p_log) { p_log = 1; debug_log("[hyrule] hook fired: present\n"); debug_hex("[hyrule] present window ", (uintptr_t)window); debug_hex("[hyrule] surface window ", (uintptr_t)surface.window); }
+    static int tv_log;
+    if (!tv_log && window == surface.window) {
+        tv_log = 1;
+        debug_hex("[hyrule] present index ", (uintptr_t)index);
+        debug_hex("[hyrule] surface count ", (uintptr_t)surface.count);
+        debug_hex("[hyrule] texture ptr ", (index >= 0 && index < surface.count) ? (uintptr_t)surface.textures[index] : 0);
+        if (index >= 0 && index < surface.count && surface.textures[index]) {
+            void *t = surface.textures[index];
+            debug_hex("[hyrule] tex width ", (uintptr_t)nvn.width(t));
+            debug_hex("[hyrule] tex height ", (uintptr_t)nvn.height(t));
+            debug_hex("[hyrule] tex format ", (uintptr_t)nvn.format(t));
+            debug_hex("[hyrule] tex target ", (uintptr_t)nvn.target(t));
+            debug_hex("[hyrule] tex samples ", (uintptr_t)nvn.samples(t));
+        }
+    }
     if (window == surface.window && index >= 0 && index < surface.count && surface.textures[index]) {
         void *texture = surface.textures[index];
         int w = nvn.width(texture), h = nvn.height(texture), format = nvn.format(texture);
@@ -656,6 +699,7 @@ static void present(void *queue, void *window, int index) {
 }
 
 static void set_textures(void *builder, int count, void *const *textures) {
+    static int st_log; if (!st_log) { st_log = 1; debug_log("[hyrule] hook fired: set_textures\n"); }
     nvn.set_textures(builder, count, textures);
     surface.builder = builder;
     surface.pending_count = textures && count > 0 && count <= MAX_TEXTURES ? count : 0;
@@ -663,6 +707,7 @@ static void set_textures(void *builder, int count, void *const *textures) {
 }
 
 static unsigned window_init(void *window, const void *builder) {
+    static int wi_log; if (!wi_log) { wi_log = 1; debug_log("[hyrule] hook fired: window_init\n"); }
     unsigned result = nvn.window_init(window, builder);
     if (result && builder == surface.builder && surface.pending_count > 0) {
         surface.window = window;
@@ -685,6 +730,9 @@ static void window_fini(void *window) {
 
 void graphics_load(void *device, Lookup lookup) {
     ((void (*)(void *, Lookup))game(0x812BE290))(device, lookup);
+#ifdef HCM_NO_OVERLAY
+    return;
+#endif
     if (!device || !lookup || overlay_device) return;
     #define RESOLVE(field, name) do { \
         nvn.field = (void *)lookup(device, "nvn" name); \
@@ -723,44 +771,79 @@ void graphics_load(void *device, Lookup lookup) {
     RESOLVE(capture, "CommandBufferCopyTextureToBuffer");
     RESOLVE(barrier, "CommandBufferBarrier");
     #undef RESOLVE
+    graphics_device = device;
+    __atomic_store_n(&nvn_ready, 1, __ATOMIC_RELEASE);
+    graphics_retry();
+}
+
+unsigned retry_count_peek(void) { return retry_count; }
+void graphics_retry(void) {
+    if (overlay_device || !__atomic_load_n(&nvn_ready, __ATOMIC_ACQUIRE)) return;
+    if (__atomic_exchange_n(&install_busy, 1, __ATOMIC_ACQUIRE)) return;
     const uintptr_t dispatch[] = {0x84CADDE8, 0x84CADE08, 0x84CADE90, 0x84CADE98};
     const uintptr_t originals[] = {(uintptr_t)nvn.present, (uintptr_t)nvn.set_textures,
                                    (uintptr_t)nvn.window_init, (uintptr_t)nvn.window_fini};
     const uintptr_t hooks[] = {(uintptr_t)present, (uintptr_t)set_textures,
                                (uintptr_t)window_init, (uintptr_t)window_fini};
     for (unsigned i = 0; i < sizeof dispatch / sizeof *dispatch; ++i) {
-        uintptr_t slot = pointer(game(dispatch[i]));
-        if (!mapped(slot, sizeof(uintptr_t), 3) || pointer(slot) != originals[i]) {
-            debug_log("[hyrule] swapchain dispatch slot mismatch\n");
+        uintptr_t cell = game(dispatch[i]);
+        uintptr_t slot = pointer(cell);
+        uintptr_t target = slot ? pointer(slot) : 0;
+        if (!slot || target != originals[i]) {
+            unsigned count = ++retry_count;
+            if (!retry_logged || count % 600 == 0) {
+                retry_logged = 1;
+                debug_hex("[hyrule] dispatch waiting index ", i);
+                debug_hex("[hyrule] dispatch cell ", cell);
+                debug_hex("[hyrule] dispatch slot ", slot);
+                debug_hex("[hyrule] dispatch target ", target);
+                debug_hex("[hyrule] dispatch original ", originals[i]);
+                debug_hex("[hyrule] dispatch retry count ", count);
+            }
+            __atomic_store_n(&install_busy, 0, __ATOMIC_RELEASE);
             return;
         }
     }
+    if (retry_logged) debug_log("[hyrule] swapchain dispatch slots ready\n");
+    retry_logged = 2;
     _Alignas(16) uint8_t builder[512];
-    uint32_t (*allocate)(uintptr_t *, size_t) = (void *)runtime_symbol("_ZN2nn2os14AllocateMemoryEPmm");
-    uintptr_t memory = 0;
-    if (!allocate || allocate(&memory, BACKING_BYTES) || !memory || (memory & 4095) ||
-        !mapped(memory, BACKING_BYTES, 3)) {
-        debug_log("[hyrule] overlay memory allocation unavailable\n");
-        return;
+    backing = backing_store;
+    static int alloc_diag_done;
+    if (!alloc_diag_done) {
+        alloc_diag_done = 1;
+        debug_hex("[hyrule] static backing ", (uintptr_t)backing);
+        debug_hex("[hyrule] backing bytes ", (uintptr_t)BACKING_BYTES);
     }
-    backing = (uint8_t *)memory;
     nvn.builder_defaults(builder);
-    nvn.builder_device(builder, device);
+    nvn.builder_device(builder, graphics_device);
     nvn.builder_storage(builder, backing, BACKING_BYTES);
     nvn.builder_flags(builder, 0x24); // CPU cached, GPU cached
     if (!nvn.pool_init(pool, builder)) {
         debug_log("[hyrule] NVN rejected the overlay staging pool\n");
+        __atomic_store_n(&install_busy, 0, __ATOMIC_RELEASE);
         return;
     }
-    overlay_device = device;
     cpu_address = nvn.pool_map(pool);
     gpu_address = nvn.pool_address(pool);
-    if (!cpu_address || !gpu_address) return;
-    if (!nvn.sync_init(readback_sync, device)) return;
+    if (!cpu_address || !gpu_address) {
+        debug_log("[hyrule] overlay pool map failed\n");
+        __atomic_store_n(&install_busy, 0, __ATOMIC_RELEASE);
+        return;
+    }
+    if (!nvn.sync_init(readback_sync, graphics_device)) {
+        debug_log("[hyrule] overlay sync init failed\n");
+        __atomic_store_n(&install_busy, 0, __ATOMIC_RELEASE);
+        return;
+    }
     for (unsigned i = 0; i < FRAME_COUNT; ++i) {
-        if (!nvn.sync_init(syncs[i], device) || !nvn.command_init(commands[i], device)) return;
+        if (!nvn.sync_init(syncs[i], graphics_device) || !nvn.command_init(commands[i], graphics_device)) {
+            debug_log("[hyrule] overlay frame resource init failed\n");
+            __atomic_store_n(&install_busy, 0, __ATOMIC_RELEASE);
+            return;
+        }
     }
     for (unsigned i = 0; i < sizeof dispatch / sizeof *dispatch; ++i)
         __atomic_store_n((uintptr_t *)pointer(game(dispatch[i])), hooks[i], __ATOMIC_RELEASE);
+    overlay_device = graphics_device;
     debug_log("[hyrule] NVN overlay staging initialized\n");
 }
