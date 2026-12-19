@@ -11,6 +11,10 @@
 #define HCM_FS_PROBE 0
 #endif
 
+#ifndef HCM_PM_WATCH
+#define HCM_PM_WATCH 0
+#endif
+
 #define GAME_BASE 0x80020000ull
 extern uintptr_t main_base;
 

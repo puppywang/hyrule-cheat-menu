@@ -12,20 +12,22 @@ facilities used to get there. All menu/cheat design credit goes to the upstream 
 
 - Boot chain: cold start → user select → continue game → gameplay, process stable
 - R3 menu open/close, NVN overlay capture/composite pipeline (upstream design intact)
+- **Native world pause while menu is open** via pause-manager table entry `#16`
+  (`0xba597383`, the game's own PLUS backpack hold pause): verified on retail hardware
+  with bomb-fuse freeze test; `pad_read` and `present` continue at 60 FPS while gameplay
+  simulation is frozen, and closing the menu cleanly releases the pause (`refcount 1 → 0`)
 - Deployment either as `/kaihen/contents/<tid>/exefs/subsdk8` or via stock SeedSwap `mods/`
 
 ## Known regressions / honest caveats
 
-1. **World does not pause while the menu is open** (visual freeze only). Root cause:
-   the NS2 build's pause-manager table (20 entries) does not register `GameOverPause`
-   (Murmur3 `0xb5b0a658`) the way upstream expects, so the original close-gate always
-   failed and the menu flashed closed. The close gate was relaxed as a workaround.
-   Proper fix = find the correct NS2 pause key or suspend the game thread group. (P0 TODO)
+1. ~~World does not pause while the menu is open~~ — **Resolved**: switched from the
+   failed `dt-freeze` experiment to native `GAME_request_pause(0xba597383)` /
+   `GAME_release_pause(0xba597383)` with a 1.5 s present-stall safety watchdog.
 2. Cheat effect application (God Mode etc.) verified only at hook level (`hook fired`),
    not yet end-to-end in combat. FAST TRAVEL / ITEM MANAGER tabs untested on hardware.
 3. Diagnostic ring-buffer logging (`HCMLOG1` in BSS, exported by an external scanner
-   to `/kaihen/hcm-memlog.txt`) is compiled in depending on `HCM_DIAG` — intended to be
-   compiled out or removed for a clean upstreamable build.
+   to `/kaihen/hcm-memlog.txt`) is compiled in depending on `HCM_DIAG` / `HCM_PM_WATCH` —
+   intended to be compiled out or removed for a clean upstreamable build.
 
 ## Main technical deltas vs v1.2.1
 

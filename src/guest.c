@@ -25,8 +25,8 @@ extern char module_object[];
 #define MAIN_MOD0_WORD 0x3C4705Cu
 #define MAIN_CODE_SIZE 0x3C47000ull
 #define SDK_MOD0_WORD 0x87F01Cu
-// The stock profile pauses actor updates, physics and timers without pausing BGM.
-static const uint32_t game_pause = 0x5cf23aab; // pause-table entry 6: narrowest gameplay-candidate mask
+// Native PLUS (+) backpack hold pause (table entry #16, verified on live hardware).
+static const uint32_t game_pause = 0xba597383;
 uintptr_t main_base;
 static Menu menu;
 static const enum Support support[CHEAT_COUNT] = {
@@ -39,6 +39,9 @@ uintptr_t combat_hook_resume;
 static unsigned experimental = (1u << (TRAVEL + 1)) - 1;
 static uintptr_t last_life, held_pause;
 static bool held_native_pause;
+static uint64_t pause_start_ms;
+static unsigned pause_start_present;
+static unsigned pause_verified_log;
 static uint64_t opening_deadline;
 static uint64_t last_link_ms;
 static unsigned save_generation, active_save_generation;
@@ -159,6 +162,18 @@ static void worker_main(void *arg) {
         graphics_retry();
         if (!cycles) debug_log("[hyrule] worker first retry returned\n");
         ++cycles;
+#if HCM_DIAG || HCM_PM_WATCH
+        static unsigned pause_hb_count;
+        if (__atomic_load_n(&held_native_pause, __ATOMIC_ACQUIRE)) {
+            if (!(cycles % 25) && pause_hb_count < 8) {
+                ++pause_hb_count;
+                debug_hex("[hyrule] pause hb pad ", (uintptr_t)pad_ticks);
+                debug_hex("[hyrule] pause hb gfx ", (uintptr_t)overlay_present_ticks);
+            }
+        } else {
+            pause_hb_count = 0;
+        }
+#endif
 
 #if HCM_DIAG
         if (!(cycles % 250)) {
@@ -713,18 +728,28 @@ static bool set_paused(uintptr_t manager, bool pause) {
                 for (int i = 0; i < 6; ++i) debug_hex("[hyrule] pause entry[] ", (uintptr_t)entry[i]);
             }
         }
-        // dt-freeze owns the menu pause state without entering the native pause
-        // registry. Keep held_pause as the ownership token so the opening capture
-        // runs once and the rest of the pad logic treats the menu as paused.
+        unsigned reqrc = ((unsigned (*)(uint32_t))game(GAME_request_pause))(game_pause);
+        debug_hex("[hyrule] pause request key ", (uintptr_t)game_pause);
+        debug_hex("[hyrule] pause request rc ", (uintptr_t)reqrc);
+#if HCM_DIAG || HCM_PM_WATCH
+        debug_hex("[hyrule] pause start pad ", (uintptr_t)pad_ticks);
+        debug_hex("[hyrule] pause start gfx ", (uintptr_t)overlay_present_ticks);
+#endif
+        if (!reqrc) return false;
         held_pause = manager;
-        held_native_pause = false;
-        debug_log("[hyrule] menu opened, dt freeze experiment active\n");
+        pause_start_ms = monotonic_ms();
+        pause_start_present = overlay_present_ticks;
+        pause_verified_log = 0;
+        __atomic_store_n(&held_native_pause, true, __ATOMIC_RELEASE);
+        debug_log("[hyrule] menu opened, native PLUS pause active\n");
     } else {
-        if (held_pause && manager == held_pause && held_native_pause)
-            ((unsigned (*)(uint32_t))game(GAME_release_pause))(game_pause);
+        if (held_pause && manager == held_pause && __atomic_load_n(&held_native_pause, __ATOMIC_ACQUIRE)) {
+            unsigned relrc = ((unsigned (*)(uint32_t))game(GAME_release_pause))(game_pause);
+            debug_hex("[hyrule] pause release rc ", (uintptr_t)relrc);
+        }
         held_pause = 0;
-        held_native_pause = false;
-        debug_log("[hyrule] menu closed, dt freeze released\n");
+        __atomic_store_n(&held_native_pause, false, __ATOMIC_RELEASE);
+        debug_log("[hyrule] menu closed, native PLUS pause released\n");
     }
     return true;
 }
@@ -931,7 +956,7 @@ static int pad_read(uintptr_t original, Pad *states, int count, const uint32_t *
     static uint32_t pm_seen[4];
     static uint32_t pm_refs[64];
     static int pm_init;
-    if (HCM_DIAG && pm_gate && manager && mapped(manager, 0x50, READ)) {
+    if ((HCM_DIAG || HCM_PM_WATCH) && pm_gate && manager && mapped(manager, 0x50, READ)) {
         uint32_t mw[4];
         mw[0] = *(const uint32_t *)(manager + 0x30);
         mw[1] = *(const uint32_t *)(manager + 0x34);
@@ -983,18 +1008,21 @@ static int pad_read(uintptr_t original, Pad *states, int count, const uint32_t *
         pm_init = 1;
     }
 
-    if (menu.open) {
-        uintptr_t dtbase = pointer(game(0x84EB4B20));
-        if (dtbase && mapped(dtbase + 24, 4, READ | WRITE)) *(volatile float *)(dtbase + 24) = 0.0f;
-#if HCM_DIAG
-        static int dt_diag;
-        if (!dt_diag && dtbase) {
-            dt_diag = 1;
-            debug_hex("[hyrule] dt base ", dtbase);
-            memory_diag(dtbase + 24, 4, READ | WRITE);
-            if (plausible_user_pointer(dtbase)) debug_hex("[hyrule] dt raw ", (uintptr_t)*(const uint32_t *)(dtbase + 24));
-        }
+    if (__atomic_load_n(&held_native_pause, __ATOMIC_ACQUIRE)) {
+        unsigned cur_gfx = overlay_present_ticks;
+        if (!pause_verified_log && cur_gfx != pause_start_present) {
+            pause_verified_log = 1;
+#if HCM_DIAG || HCM_PM_WATCH
+            debug_hex("[hyrule] native pause verified gfx+ ", (uintptr_t)(cur_gfx - pause_start_present));
 #endif
+        } else if (cur_gfx == pause_start_present && now - pause_start_ms >= 1500) {
+            debug_log("[hyrule] native pause watchdog: present stalled, releasing\n");
+            set_paused(manager, false);
+            overlay_end_capture();
+            menu.open = false;
+            menu.alpha = 0;
+            gameplay_paused = manager && pause_active(manager);
+        }
     }
     // Link's life job can sleep while camera controls leave Link idle. A camera
     // already owned by this save/scene keeps its independently checked Link;
@@ -1115,7 +1143,8 @@ static int pad_read(uintptr_t original, Pad *states, int count, const uint32_t *
     bool captured = opening_deadline && overlay_captured();
     if (opening_deadline && (!menu.open || now >= opening_deadline || captured)) {
         if (menu.open) {
-            int sprc = set_paused(manager, true);
+            int sprc = 0;
+            if (captured && can_open) sprc = set_paused(manager, true);
             static unsigned close_eval_diag;
             if (close_eval_diag < 12) {
                 ++close_eval_diag;
@@ -1123,7 +1152,7 @@ static int pad_read(uintptr_t original, Pad *states, int count, const uint32_t *
                 debug_hex("[hyrule] close eval can_open ", (uintptr_t)can_open);
                 debug_hex("[hyrule] close eval set_paused ", (uintptr_t)sprc);
             }
-            if (!captured || !can_open) menu.open = false;
+            if (!captured || !can_open || !sprc) menu.open = false;
         }
         if (!menu.open) overlay_end_capture();
         opening_deadline = 0;
