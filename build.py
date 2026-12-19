@@ -65,9 +65,10 @@ def source_files():
     # Include maintained source and review material only. Private executable
     # inputs, build products, saves, preferences and Git internals stay outside.
     files = {"build.py", "profile.py", ".gitignore", ".gitattributes",
-             ".github/workflows/build.yml", *DISTRIBUTION_FILES}
+             ".github/workflows/build.yml", "NS2-KAIHEN-INTEGRATION.md", *DISTRIBUTION_FILES}
     for directory, suffixes in (("src", {".c", ".h", ".inc", ".S", ".ld"}),
-                                ("tests", {".c", ".py"})):
+                                ("tests", {".c", ".py"}),
+                                ("tools", {".py"})):
         files.update(path.relative_to(ROOT).as_posix() for path in (ROOT / directory).rglob("*")
                      if path.is_file() and path.suffix in suffixes)
     return tuple(sorted(files))

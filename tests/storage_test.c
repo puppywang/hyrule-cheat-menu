@@ -67,6 +67,7 @@ uintptr_t runtime_symbol(const char *name) {
     return 0;
 }
 void debug_log(const char *message) { (void)message; }
+void debug_hex(const char *message, uintptr_t value) { (void)message; (void)value; }
 
 int main(int argc, char **argv) {
     (void)argv;

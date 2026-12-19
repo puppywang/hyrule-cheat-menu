@@ -87,6 +87,18 @@ int main(void) {
     Preferences migrated = {0};
     assert(preferences_decode(&migrated, bytes, sizeof bytes) && migrated.favorite_count == DESTINATION_COUNT);
     for (unsigned i = 0; i < DESTINATION_COUNT; ++i) assert(migrated.favorites[i] == destinations[i].id);
+    for (unsigned lang = 0; lang < LANG_COUNT; ++lang) {
+        preferences.damage = 2;
+        preferences.language = lang;
+        size_t length = preferences_encode(&preferences, bytes);
+        Preferences decoded = {0};
+        assert(length == PREFERENCES_BYTES && preferences_decode(&decoded, bytes, length));
+        assert(decoded.damage == 2 && decoded.language == lang && decoded.favorite_count == DESTINATION_COUNT);
+    }
+    preferences.language = LANG_COUNT;
+    memset(bytes, 0x5a, sizeof bytes);
+    assert(!preferences_encode(&preferences, bytes) && bytes[0] == 0x5a);
+    preferences.language = LANG_EN;
     preferences.damage = 4;
     memset(bytes, 0x5a, sizeof bytes);
     assert(!preferences_encode(&preferences, bytes) && bytes[0] == 0x5a);

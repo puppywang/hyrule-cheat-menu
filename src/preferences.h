@@ -3,10 +3,11 @@
 #include "travel.h"
 
 enum { PREFERENCES_BYTES = 32 + DESTINATION_COUNT * 4 };
+enum Language { LANG_EN = 0, LANG_ZH_CN = 1, LANG_ZH_TW = 2, LANG_COUNT = 3 };
 
 typedef struct {
     uint32_t generation;
-    unsigned movement_speed, flight_speed, damage, favorite_count;
+    unsigned movement_speed, flight_speed, damage, language, favorite_count;
     uint32_t favorites[DESTINATION_COUNT];
 } Preferences;
 

@@ -1,4 +1,6 @@
 #include "guest.h"
+#include "i18n_strings.inc"
+#include "i18n_font.inc"
 
 enum {
     WIDTH = 420, HEIGHT = 288, MAX_SCALE = 3, FRAME_COUNT = 3,
@@ -90,7 +92,7 @@ void overlay_publish(const Menu *menu, unsigned available, unsigned experimental
                         (uint32_t)(menu->travel_sections[menu->age] >> 32),
                         menu->prompt, menu->travel_prompt, menu->travel_target, menu->can_return,
                         available, experimental, (uint32_t)(uintptr_t)menu->notice,
-                        menu->damage, menu->item_sections, menu->inventory.valid,
+                        menu->damage, menu->preferences.language, menu->item_sections, menu->inventory.valid,
                         menu->item_edit_index, (uint32_t)menu->item_quantity, menu->item_prompt,
                         menu->item_prompt_index, (uint32_t)menu->item_prompt_quantity};
     uint32_t revision = 2166136261u;
@@ -174,7 +176,74 @@ static const uint8_t question[7] = {14,17,1,2,4,0,4};
 static const uint8_t colon[7] = {0,4,4,0,4,4,0};
 static const uint8_t left_paren[7] = {2,4,8,8,8,4,2};
 static const uint8_t right_paren[7] = {8,4,2,2,2,4,8};
+static const uint8_t left_bracket[7] = {14,8,8,8,8,8,14};
+static const uint8_t right_bracket[7] = {14,2,2,2,2,2,14};
 static const uint8_t ampersand[7] = {12,18,20,8,21,18,13};
+
+static bool i18n_equal(const char *a, const char *b) {
+    while (*a && *a == *b) { ++a; ++b; }
+    return *a == *b;
+}
+
+static const char *i18n_tr(unsigned lang, const char *en) {
+    if (!en || !en[0] || lang == LANG_EN || lang >= LANG_COUNT) return en;
+    uint32_t h = 2166136261u;
+    for (const unsigned char *p = (const unsigned char *)en; *p; ++p)
+        h = (h ^ *p) * 16777619u;
+    unsigned count = (unsigned)(sizeof i18n_entries / sizeof *i18n_entries);
+    unsigned lo = 0, hi = count;
+    while (lo < hi) {
+        unsigned mid = lo + ((hi - lo) >> 1);
+        if (i18n_entries[mid].hash < h) lo = mid + 1;
+        else hi = mid;
+    }
+    while (lo < count && i18n_entries[lo].hash == h) {
+        if (i18n_equal(i18n_entries[lo].en, en))
+            return lang == LANG_ZH_CN ? i18n_entries[lo].zh_cn : i18n_entries[lo].zh_tw;
+        ++lo;
+    }
+    return en;
+}
+
+static uint32_t utf8_decode(const char **ptr) {
+    const unsigned char *s = (const unsigned char *)*ptr;
+    unsigned c0 = s[0];
+    if (c0 < 0x80) { *ptr += 1; return c0; }
+    if ((c0 & 0xe0) == 0xc0 && (s[1] & 0xc0) == 0x80) {
+        *ptr += 2;
+        return ((c0 & 0x1fu) << 6) | (s[1] & 0x3fu);
+    }
+    if ((c0 & 0xf0) == 0xe0 && (s[1] & 0xc0) == 0x80 && (s[2] & 0xc0) == 0x80) {
+        *ptr += 3;
+        return ((c0 & 0x0fu) << 12) | ((s[1] & 0x3fu) << 6) | (s[2] & 0x3fu);
+    }
+    if ((c0 & 0xf8) == 0xf0 && (s[1] & 0xc0) == 0x80 && (s[2] & 0xc0) == 0x80 && (s[3] & 0xc0) == 0x80) {
+        *ptr += 4;
+        return ((c0 & 0x07u) << 18) | ((s[1] & 0x3fu) << 12) | ((s[2] & 0x3fu) << 6) | (s[3] & 0x3fu);
+    }
+    *ptr += 1;
+    return '?';
+}
+
+static const uint8_t *cjk_lookup(uint32_t cp) {
+    unsigned lo = 0, hi = (unsigned)(sizeof cjk_glyphs / sizeof *cjk_glyphs);
+    while (lo < hi) {
+        unsigned mid = lo + ((hi - lo) >> 1);
+        uint32_t key = cjk_glyphs[mid].codepoint;
+        if (key == cp) return cjk_glyphs[mid].bitmap;
+        if (key < cp) lo = mid + 1;
+        else hi = mid;
+    }
+    return 0;
+}
+
+static int char_advance(uint32_t cp) { return cp < 0x80 ? 6 : 10; }
+
+static int text_width(const char *text) {
+    int width = 0;
+    while (*text) width += char_advance(utf8_decode(&text));
+    return width;
+}
 
 typedef struct { uint32_t *pixels; int scale, format; } Canvas;
 
@@ -200,9 +269,48 @@ static void rect(Canvas *c, int x, int y, int w, int h, uint32_t color) {
     }
 }
 
+static uint32_t blend_glyph_pixel(uint32_t dst, uint32_t src, unsigned cov) {
+    if (cov >= 3) return src;
+    unsigned inv = 3 - cov;
+    unsigned r = (((src & 255u) * cov + (dst & 255u) * inv + 1u) / 3u);
+    unsigned g = ((((src >> 8) & 255u) * cov + ((dst >> 8) & 255u) * inv + 1u) / 3u);
+    unsigned b = ((((src >> 16) & 255u) * cov + ((dst >> 16) & 255u) * inv + 1u) / 3u);
+    unsigned da = (dst >> 24) & 255u;
+    unsigned a = da + ((255u - da) * cov + 1u) / 3u;
+    return r | (g << 8) | (b << 16) | (a << 24);
+}
+
+static void draw_cjk(Canvas *c, int x, int y, int box, const uint8_t *bitmap, uint32_t color) {
+    int scale = c->scale;
+    int max_w = WIDTH * scale, max_h = HEIGHT * scale;
+    int px0 = x * scale, py0 = y * scale;
+    int pw = box * scale, ph = box * scale;
+    for (int dy = 0; dy < ph; ++dy) {
+        int py = py0 + dy;
+        if (py < 0 || py >= max_h) continue;
+        unsigned sy = (unsigned)(dy * 16) / (unsigned)ph;
+        uint32_t *row = c->pixels + py * max_w;
+        for (int dx = 0; dx < pw; ++dx) {
+            int px = px0 + dx;
+            if (px < 0 || px >= max_w) continue;
+            unsigned sx = (unsigned)(dx * 16) / (unsigned)pw;
+            unsigned cov = (bitmap[sy * 4 + (sx >> 2)] >> ((sx & 3) * 2)) & 3u;
+            if (cov) row[px] = blend_glyph_pixel(row[px], color, cov);
+        }
+    }
+}
+
 static void label(Canvas *c, int x, int y, const char *text, uint32_t color) {
-    for (; *text && x <= WIDTH - 5; ++text, x += 6) {
-        unsigned ch = (unsigned char)*text;
+    while (*text) {
+        uint32_t ch = utf8_decode(&text);
+        if (ch >= 0x80) {
+            if (x > WIDTH - 9) break;
+            const uint8_t *bm = cjk_lookup(ch);
+            if (bm) draw_cjk(c, x, y - 1, 9, bm, color);
+            x += 10;
+            continue;
+        }
+        if (x > WIDTH - 5) break;
         const uint8_t *glyph = 0;
         if (ch >= 'A' && ch <= 'Z') glyph = alphabet[ch - 'A'];
         else if (ch >= 'a' && ch <= 'z') glyph = footer_lowercase[ch - 'a'];
@@ -217,11 +325,15 @@ static void label(Canvas *c, int x, int y, const char *text, uint32_t color) {
         else if (ch == ':') glyph = colon;
         else if (ch == '(') glyph = left_paren;
         else if (ch == ')') glyph = right_paren;
+        else if (ch == '[') glyph = left_bracket;
+        else if (ch == ']') glyph = right_bracket;
         else if (ch == '&') glyph = ampersand;
-        if (!glyph) continue;
-        for (unsigned row = 0; row < 7; ++row)
-            for (unsigned col = 0; col < 5; ++col)
-                if (glyph[row] & (16u >> col)) rect(c, x + (int)col, y + (int)row, 1, 1, color);
+        if (glyph) {
+            for (unsigned row = 0; row < 7; ++row)
+                for (unsigned col = 0; col < 5; ++col)
+                    if (glyph[row] & (16u >> col)) rect(c, x + (int)col, y + (int)row, 1, 1, color);
+        }
+        x += 6;
     }
 }
 
@@ -231,8 +343,34 @@ static unsigned append_text(char *out, unsigned used, unsigned capacity, const c
     return used;
 }
 
-static void group_name(char *out, unsigned capacity, const Menu *menu, unsigned group) {
-    unsigned used = append_text(out, 0, capacity, travel_groups[group].name);
+static void clip_text(char *out, size_t capacity, const char *src, int max_px) {
+    if (!capacity) return;
+    if (text_width(src) <= max_px) {
+        size_t i = 0;
+        while (src[i] && i + 1 < capacity) { out[i] = src[i]; ++i; }
+        out[i] = 0;
+        return;
+    }
+    int limit = max_px - 18;
+    if (limit < 0) limit = 0;
+    const char *p = src;
+    int width = 0;
+    size_t used = 0;
+    while (*p) {
+        const char *before = p;
+        uint32_t cp = utf8_decode(&p);
+        int adv = char_advance(cp);
+        size_t len = (size_t)(p - before);
+        if (width + adv > limit || used + len + 4 > capacity) break;
+        for (size_t k = 0; k < len; ++k) out[used++] = before[k];
+        width += adv;
+    }
+    for (unsigned d = 0; d < 3 && used + 1 < capacity; ++d) out[used++] = '.';
+    out[used] = 0;
+}
+
+static void group_name(char *out, unsigned capacity, const Menu *menu, unsigned group, unsigned lang) {
+    unsigned used = append_text(out, 0, capacity, i18n_tr(lang, travel_groups[group].name));
     unsigned count = travel_group_count(menu->age, group, menu->preferences.favorites,
                                         menu->preferences.favorite_count);
     used = append_text(out, used, capacity, " (");
@@ -246,32 +384,67 @@ static void group_name(char *out, unsigned capacity, const Menu *menu, unsigned 
     append_text(out, used, capacity, ")");
 }
 
+static bool cjk_no_line_start(uint32_t cp) {
+    return cp == 0xFF0C || cp == 0x3002 || cp == 0x3001 || cp == 0xFF1A ||
+           cp == 0xFF1B || cp == 0xFF01 || cp == 0xFF1F || cp == 0xFF09 ||
+           cp == 0x300B || cp == 0x3011 || cp == 0x300D || cp == '.' || cp == ',' || cp == ')' || cp == ':';
+}
+
 static int paragraph(Canvas *c, int x, int y, const char *text, unsigned lines, uint32_t color) {
     while (*text && lines--) {
         while (*text == ' ') ++text;
-        unsigned length = 0, space = 0;
-        while (text[length] && length < 18) {
-            if (text[length] == ' ') space = length;
-            ++length;
+        if (!*text) break;
+        const char *p = text, *break_at = 0;
+        int width = 0;
+        while (*p) {
+            const char *before = p;
+            uint32_t cp = utf8_decode(&p);
+            int adv = char_advance(cp);
+            if (width + adv > 108) {
+                p = before;
+                break;
+            }
+            width += adv;
+            if (cp == ' ') break_at = before;
+            else if (cp >= 0x80) break_at = p;
         }
-        if (text[length] && space) length = space;
-        char line[19];
-        for (unsigned i = 0; i < length; ++i) line[i] = text[i];
-        line[length] = 0;
+        const char *end = (*p && break_at && break_at > text) ? break_at : p;
+        if (end == text && *p) utf8_decode(&end);
+        // Avoid stranding closing/trailing CJK punctuation at the start of the next line.
+        if (*end) {
+            const char *peek = end;
+            uint32_t next_cp = utf8_decode(&peek);
+            if (cjk_no_line_start(next_cp) && width + char_advance(next_cp) <= 118) end = peek;
+        }
+        char line[96];
+        size_t len = (size_t)(end - text);
+        if (len >= sizeof line) len = sizeof line - 1;
+        for (size_t i = 0; i < len; ++i) line[i] = text[i];
+        line[len] = 0;
         label(c, x, y, line, color);
-        text += length;
+        text = end;
         y += 11;
     }
     return y;
 }
 
 static void title(Canvas *c, int x, int y, const char *text, uint32_t color) {
-    for (; *text; ++text, x += 12) {
-        if (*text < 'A' || *text > 'Z') continue;
-        const uint8_t *glyph = alphabet[*text - 'A'];
-        for (unsigned row = 0; row < 7; ++row)
-            for (unsigned col = 0; col < 5; ++col)
-                if (glyph[row] & (16u >> col)) rect(c, x + col * 2, y + row * 2, 2, 2, color);
+    while (*text) {
+        uint32_t ch = utf8_decode(&text);
+        if (ch >= 0x80) {
+            if (x > WIDTH - 14) break;
+            const uint8_t *bm = cjk_lookup(ch);
+            if (bm) draw_cjk(c, x, y, 14, bm, color);
+            x += 15;
+            continue;
+        }
+        if (ch >= 'A' && ch <= 'Z') {
+            const uint8_t *glyph = alphabet[ch - 'A'];
+            for (unsigned row = 0; row < 7; ++row)
+                for (unsigned col = 0; col < 5; ++col)
+                    if (glyph[row] & (16u >> col)) rect(c, x + (int)col * 2, y + (int)row * 2, 2, 2, color);
+        }
+        x += 12;
     }
 }
 
@@ -335,15 +508,26 @@ static void draw_panel(Canvas *c, uint32_t flags) {
         rect(c, 18 - i, 22 + i, 1 + i * 2, 1, gold);
         rect(c, 34 - i, 22 + i, 1 + i * 2, 1, gold);
     }
-    title(c, 52, 13, "HYRULE CHEAT MENU", bright);
-    label(c, 52, 35, "STANDALONE CHEAT MENU FOR OOTR", gold);
+    unsigned lang = menu.preferences.language < LANG_COUNT ? menu.preferences.language : LANG_EN;
+    title(c, 52, 13, i18n_tr(lang, "HYRULE CHEAT MENU"), bright);
+    label(c, 52, 35, i18n_tr(lang, "STANDALONE CHEAT MENU FOR OOTR"), gold);
+    {
+        const char *lang_pill = i18n_tr(lang, "[-] EN");
+        rect(c, 336, 13, 72, 15, pixel(c, 0x12382b, 244));
+        rect(c, 336, 13, 72, 1, trim);
+        rect(c, 336, 27, 72, 1, trim);
+        label(c, 372 - text_width(lang_pill) / 2, 17, lang_pill, gold);
+    }
     rect(c, 12, 50, WIDTH - 24, 1, trim);
     unsigned active_tab = menu.tab < MENU_TAB_COUNT ? menu.tab : MENU_CHEATS;
     rect(c, 12 + active_tab * 134, 54, 128, 20, pixel(c, 0x224e3a, 244));
     rect(c, 12 + active_tab * 134, 72, 128, 2, gold);
-    label(c, 58, 60, "CHEATS", menu.tab == MENU_CHEATS ? bright : muted);
-    label(c, 177, 60, "FAST TRAVEL", menu.tab == MENU_TRAVEL ? bright : muted);
-    label(c, 308, 60, "ITEM MANAGER", menu.tab == MENU_ITEMS ? bright : muted);
+    static const char *const tab_names[MENU_TAB_COUNT] = {"CHEATS", "FAST TRAVEL", "ITEM MANAGER"};
+    for (unsigned t = 0; t < MENU_TAB_COUNT; ++t) {
+        const char *tlabel = i18n_tr(lang, tab_names[t]);
+        label(c, 12 + (int)t * 134 + (128 - text_width(tlabel)) / 2, 60, tlabel,
+              menu.tab == t ? bright : muted);
+    }
     unsigned age = menu.travel_prompt && menu.travel_target == UINT32_MAX ? menu.return_age : menu.age;
     MenuRow rows[MENU_ROWS];
     unsigned count = menu_rows(&menu, rows);
@@ -351,8 +535,8 @@ static void draw_panel(Canvas *c, uint32_t flags) {
     unsigned start = menu.scroll <= cursor ? menu.scroll : cursor;
     MenuRow selected = rows[cursor];
     rect(c, 280, 81, 128, 151, pixel(c, 0x09271f, 235)); rect(c, 280, 81, 128, 1, trim);
-    label(c, 290, 90, menu.tab == MENU_ITEMS ? "INVENTORY" :
-          menu.tab == MENU_TRAVEL ? (age ? "ADULT LINK" : "YOUNG LINK") : "CONTEXT", gold);
+    label(c, 290, 90, i18n_tr(lang, menu.tab == MENU_ITEMS ? "INVENTORY" :
+          menu.tab == MENU_TRAVEL ? (age ? "ADULT LINK" : "YOUNG LINK") : "CONTEXT"), gold);
     rect(c, 290, 103, 108, 1, trim);
     for (unsigned line = 0; line < VISIBLE_ROWS && start + line < count; ++line) {
         unsigned index = start + line;
@@ -362,17 +546,18 @@ static void draw_panel(Canvas *c, uint32_t flags) {
             rect(c, 12, y - 4, 252, 15, pixel(c, 0x28523b, 246)); rect(c, 12, y - 4, 2, 15, gold);
         }
         const char *name = "", *state = "";
-        char row_label[160], state_label[24];
+        bool state_on = false;
+        char row_label[220], state_label[24];
         int name_x = 32;
         uint32_t color = bright;
         if (row.kind == CHEAT_SECTION || row.kind == TRAVEL_SECTION || row.kind == ITEM_SECTION) {
             bool expanded;
             if (row.kind == CHEAT_SECTION) {
-                name = cheat_section_names[row.value]; expanded = menu.cheat_sections & (1u << row.value);
+                name = i18n_tr(lang, cheat_section_names[row.value]); expanded = menu.cheat_sections & (1u << row.value);
             } else if (row.kind == ITEM_SECTION) {
-                name = item_category_names[row.value]; expanded = menu.item_sections & (1u << row.value);
+                name = i18n_tr(lang, item_category_names[row.value]); expanded = menu.item_sections & (1u << row.value);
             } else {
-                group_name(row_label, sizeof row_label, &menu, row.value); name = row_label;
+                group_name(row_label, sizeof row_label, &menu, row.value, lang); name = row_label;
                 expanded = menu.travel_sections[menu.age] & (1ull << row.value);
                 if (row.parent != TRAVEL_ROOT) name_x += 6;
             }
@@ -382,17 +567,20 @@ static void draw_panel(Canvas *c, uint32_t flags) {
             }
             color = gold;
         } else if (row.kind == CHEAT_ROW) {
-            unsigned mask = 1u << row.value; name = names[row.value];
+            unsigned mask = 1u << row.value; name = i18n_tr(lang, names[row.value]);
             color = available & mask ? bright : muted;
             if (!(available & mask)) state = "--";
             else if (row.value == SPEED) state = speeds[menu.speed < 4 ? menu.speed : 0];
             else if (row.value == FLIGHT_SPEED) state = speeds[menu.flight_speed < 6 ? menu.flight_speed : 0];
             else if (row.value == DAMAGE) state = speeds[menu.damage < 4 ? menu.damage : 0];
-            else state = menu.enabled & mask ? "ON" : "OFF";
+            else {
+                state_on = (menu.enabled & mask) != 0;
+                state = i18n_tr(lang, state_on ? "ON" : "OFF");
+            }
         } else if (row.kind == ITEM_ROW) {
             const InventoryItem *item = &inventory_catalog[row.value];
             const InventoryEntry *entry = &menu.inventory.entries[row.value];
-            name = item->name;
+            name = i18n_tr(lang, item->name);
             bool valid = menu.inventory.valid && entry->valid && (available & (1u << INVENTORY));
             if (!valid) { state = "--"; color = muted; }
             else if (item->quantity_editable) {
@@ -400,32 +588,33 @@ static void draw_panel(Canvas *c, uint32_t flags) {
                 quantity_text(state_label, sizeof state_label, quantity, entry->capacity);
                 state = state_label;
                 if (!entry->age_allowed || !entry->owned) color = muted;
-            } else { state = entry->owned ? "OWNED" : "NOT OWNED"; if (!entry->owned) color = muted; }
+            } else {
+                state_on = entry->owned;
+                state = i18n_tr(lang, entry->owned ? "OWNED" : "NOT OWNED");
+                if (!entry->owned) color = muted;
+            }
         } else if (row.kind == DESTINATION_ROW) {
-            name_x = 38; name = destination_label(row.value);
+            name_x = 38; name = i18n_tr(lang, destination_label(row.value));
             if (row.parent == GROUP_FAVORITES) {
-                unsigned used = append_text(row_label, 0, sizeof row_label, travel_groups[destination_group(row.value)].name);
+                unsigned used = append_text(row_label, 0, sizeof row_label, i18n_tr(lang, travel_groups[destination_group(row.value)].name));
                 used = append_text(row_label, used, sizeof row_label, ": "); append_text(row_label, used, sizeof row_label, name);
                 name = row_label;
             } else if (travel_groups[row.parent].parent != TRAVEL_ROOT) name_x += 6;
             if (!(available & (1u << TRAVEL))) color = muted;
-            if (destination_restriction(row.value)) { color = muted; state = destination_locked(row.value) ? "LOCKED" : "UNSUP"; }
-            else if (preferences_favorite(&menu.preferences, destinations[row.value].id)) state = "FAV";
+            if (destination_restriction(row.value)) { color = muted; state = i18n_tr(lang, destination_locked(row.value) ? "LOCKED" : "UNSUP"); }
+            else if (preferences_favorite(&menu.preferences, destinations[row.value].id)) state = i18n_tr(lang, "FAV");
         } else {
-            name = "Return to Previous Location"; name_x = 22;
+            name = i18n_tr(lang, "Return to Previous Location"); name_x = 22;
             if (!menu.can_return || !(available & (1u << TRAVEL))) color = muted;
         }
         bool ownership_badge = row.kind == ITEM_ROW && !inventory_catalog[row.value].quantity_editable;
-        char clipped[48]; unsigned length = 0, maximum = ((ownership_badge ? 198 : state[0] ? 216 : 260) - name_x) / 6;
-        while (name[length] && length < maximum && length < sizeof clipped - 1) { clipped[length] = name[length]; ++length; }
-        if (name[length] && length >= 3) clipped[length - 1] = clipped[length - 2] = clipped[length - 3] = '.';
-        clipped[length] = 0; label(c, name_x, y, clipped, color);
+        char clipped[128];
+        clip_text(clipped, sizeof clipped, name, (ownership_badge ? 198 : state[0] ? 216 : 260) - name_x);
+        label(c, name_x, y, clipped, color);
         if (state[0]) {
-            bool on = state[0] == 'O' && (state[1] == 'N' || state[1] == 'W'); unsigned length_state = 0;
-            while (state[length_state]) ++length_state;
             rect(c, ownership_badge ? 201 : 219, y - 2, ownership_badge ? 62 : 44, 11,
-                pixel(c, on ? 0x2a5a3d : 0x122f26, 250));
-            label(c, (ownership_badge ? 232 : 241) - (int)length_state * 3, y, state, on ? green : muted);
+                pixel(c, state_on ? 0x2a5a3d : 0x122f26, 250));
+            label(c, (ownership_badge ? 232 : 241) - text_width(state) / 2, y, state, state_on ? green : muted);
         }
     }
     if (count > VISIBLE_ROWS) {
@@ -434,19 +623,21 @@ static void draw_panel(Canvas *c, uint32_t flags) {
     }
     const char *first = "Expand a category to browse its controls.", *second = "D-pad selects. A opens or collapses.";
     const char *hint = "A Expand / LB-RB Tabs / B Close", *tag = "GAMEPLAY PAUSED";
-    char item_detail[128];
+    char item_detail[220];
+    bool second_translated = false;
     if (menu.item_prompt && menu.item_prompt_index < INVENTORY_COUNT) {
         first = inventory_catalog[menu.item_prompt_index].name;
-        unsigned used = append_text(item_detail, 0, sizeof item_detail,
+        unsigned used = append_text(item_detail, 0, sizeof item_detail, i18n_tr(lang,
             menu.item_prompt_quantity == 0 ? "REMOVE ITEM. Quantity: " :
-            !inventory_catalog[menu.item_prompt_index].quantity_editable ? "ADD ITEM. Quantity: " : "SET ITEM QUANTITY: ");
+            !inventory_catalog[menu.item_prompt_index].quantity_editable ? "ADD ITEM. Quantity: " : "SET ITEM QUANTITY: "));
         char number[12];
         number_text(number, (unsigned)menu.item_prompt_quantity);
         used = append_text(item_detail, used, sizeof item_detail, number);
-        append_text(item_detail, used, sizeof item_detail,
+        append_text(item_detail, used, sizeof item_detail, i18n_tr(lang,
             menu.inventory.entries[menu.item_prompt_index].needs_seed_bag ?
-            ". Initializes the native 30-seed bag." : ". This changes the current inventory.");
+            ". Initializes the native 30-seed bag." : ". This changes the current inventory."));
         second = item_detail;
+        second_translated = true;
         tag = "CONFIRM ITEM CHANGE";
         hint = "A Confirm Change / B Cancel / R3 Close";
     } else if (menu.travel_prompt) {
@@ -507,10 +698,10 @@ static void draw_panel(Canvas *c, uint32_t flags) {
         second = "Age lists and Favorites are remembered."; hint = "A Open-Close / X Age / B Back / R3 Close";
     }
     if (experimental && selected.kind == CHEAT_ROW && (experimental & (1u << selected.value))) tag = "EXPERIMENTAL";
-    int next = paragraph(c, 290, 112, menu.notice ? menu.notice : first, 4, bright);
-    paragraph(c, 290, next + 8, second, 5, muted);
-    rect(c, 12, 233, WIDTH - 24, 1, trim); label(c, 16, 242, hint, gold);
-    label(c, 16, 256, tag, muted); label(c, 294, 256, "R3 OPEN / CLOSE", muted);
+    int next = paragraph(c, 290, 112, i18n_tr(lang, menu.notice ? menu.notice : first), 4, bright);
+    paragraph(c, 290, next + 8, second_translated ? second : i18n_tr(lang, second), 5, muted);
+    rect(c, 12, 233, WIDTH - 24, 1, trim); label(c, 16, 242, i18n_tr(lang, hint), gold);
+    label(c, 16, 256, i18n_tr(lang, tag), muted); label(c, 294, 256, i18n_tr(lang, "R3 OPEN / CLOSE"), muted);
     rect(c, 12, 268, WIDTH - 24, 1, trim);
     label(c, 16, 272, "Created by fxbii.dev", muted); label(c, 354, 272, "V1.2.1", gold);
 }

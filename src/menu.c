@@ -300,6 +300,11 @@ void menu_input(Menu *menu, uint64_t now, bool connected, uint32_t buttons,
     }
     if (!menu->open) return;
     if (pressed & ~R3) menu->notice = 0;
+    if (pressed & MINUS) {
+        menu->preferences.language = (menu->preferences.language + 1) % LANG_COUNT;
+        menu->preferences_dirty = true;
+        return;
+    }
     if (pressed & BACK) {
         if (menu->item_prompt) menu->item_prompt = false;
         else if (menu->travel_prompt) menu->travel_prompt = false;

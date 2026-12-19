@@ -754,6 +754,22 @@ static bool set_paused(uintptr_t manager, bool pause) {
     return true;
 }
 
+static unsigned detect_system_language(void) {
+    uint64_t (*get_lang)(void) = (void *)runtime_symbol("_ZN2nn2oe18GetDesiredLanguageEv");
+    if (!get_lang) return LANG_EN;
+    uint64_t code = get_lang();
+    const char *s = (const char *)&code;
+    if (s[0] == 'z' && s[1] == 'h' && s[2] == '-') {
+        if (s[3] == 'C' && s[4] == 'N') return LANG_ZH_CN;
+        if (s[3] == 'T' && s[4] == 'W') return LANG_ZH_TW;
+        if (s[3] == 'H' && s[4] == 'a' && s[5] == 'n') {
+            if (s[6] == 's') return LANG_ZH_CN;
+            if (s[6] == 't') return LANG_ZH_TW;
+        }
+    }
+    return LANG_EN;
+}
+
 static bool not_loading(uintptr_t data) {
     uint8_t loading = 1;
     return data && ((unsigned (*)(uintptr_t, uint8_t *, uint32_t))game(GAME_read_bool))(
@@ -1035,7 +1051,8 @@ static int pad_read(uintptr_t original, Pad *states, int count, const uint32_t *
                     manager && !gameplay_paused && overlay_ready();
     if (actor && world_ready && !menu.preferences_loaded) {
         menu_initialize(&menu);
-        storage_load(&menu.preferences);
+        bool loaded_sd = storage_load(&menu.preferences) && menu.preferences.generation > 0;
+        if (!loaded_sd) menu.preferences.language = detect_system_language();
         menu.flight_speed = menu.preferences.flight_speed;
         menu.age = !((unsigned (*)(uintptr_t))game(GAME_child_link))(actor);
         menu.preferences_loaded = true;

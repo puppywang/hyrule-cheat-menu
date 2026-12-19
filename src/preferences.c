@@ -37,7 +37,8 @@ bool preferences_toggle_favorite(Preferences *preferences, uint32_t id) {
 
 size_t preferences_encode(const Preferences *preferences, uint8_t *bytes) {
     if (preferences->favorite_count > DESTINATION_COUNT || preferences->movement_speed > 3 ||
-        preferences->flight_speed > 5 || preferences->damage > 3) return 0;
+        preferences->flight_speed > 5 || preferences->damage > 3 ||
+        preferences->language >= LANG_COUNT) return 0;
     size_t length = 32 + preferences->favorite_count * 4;
     write_word(bytes, 0x504d4348u); // HCMP
     write_word(bytes + 4, 2);
@@ -45,7 +46,7 @@ size_t preferences_encode(const Preferences *preferences, uint8_t *bytes) {
     write_word(bytes + 12, preferences->movement_speed);
     write_word(bytes + 16, preferences->flight_speed);
     write_word(bytes + 20, preferences->favorite_count);
-    write_word(bytes + 24, preferences->damage);
+    write_word(bytes + 24, preferences->damage | (preferences->language << 8));
     for (unsigned i = 0; i < preferences->favorite_count; ++i)
         write_word(bytes + 28 + i * 4, preferences->favorites[i]);
     write_word(bytes + length - 4, checksum(bytes, length - 4));
@@ -61,11 +62,15 @@ bool preferences_decode(Preferences *preferences, const uint8_t *bytes, size_t l
     if (length < header + 4) return false;
     unsigned count = read_word(bytes + 20);
     unsigned movement = read_word(bytes + 12), flight = read_word(bytes + 16);
-    unsigned damage = version == 2 ? read_word(bytes + 24) : 0;
-    if (count > DESTINATION_COUNT || length != header + 4 + count * 4 || movement > 3 || flight > 5 || damage > 3)
+    uint32_t word24 = version == 2 ? read_word(bytes + 24) : 0;
+    unsigned damage = word24 & 0xffu;
+    unsigned language = (word24 >> 8) & 0xffu;
+    if (count > DESTINATION_COUNT || length != header + 4 + count * 4 || movement > 3 || flight > 5 ||
+        (word24 >> 16) != 0 || damage > 3 || language >= LANG_COUNT)
         return false;
     Preferences decoded = { .generation = read_word(bytes + 8),
-                            .movement_speed = movement, .flight_speed = flight, .damage = damage };
+                            .movement_speed = movement, .flight_speed = flight,
+                            .damage = damage, .language = language };
     for (unsigned i = 0; i < count; ++i) {
         uint32_t id = read_word(bytes + header + i * 4);
         if (destination_index(id) >= 0 && !preferences_favorite(&decoded, id))

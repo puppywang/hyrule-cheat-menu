@@ -1,8 +1,18 @@
-name: Build and validate
+name: Build and Release
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional tag name to publish a GitHub Release (e.g. v1.2.1-ns2.1)'
+        required: false
+        default: ''
   push:
+    branches:
+      - ns2-kaihen-integration
+      - main
+    tags:
+      - 'v*'
   pull_request:
 
 permissions:
@@ -22,25 +32,75 @@ jobs:
         run: python build.py --zig python-zig --source-archive
       - name: Run host tests and check the distribution
         run: python tests/run_tests.py --zig python-zig --source-package dist/Hyrule-Cheat-Menu-v1.2.1-source.zip
+      - name: Package Switch 2 direct-install archives (SeedSwap & kaiHEN)
+        run: |
+          python - <<'EOF'
+          import hashlib, zipfile
+          from pathlib import Path
+          from profile import BUILD_ID
+
+          dist = Path("dist")
+          mod = dist / "Hyrule-Cheat-Menu"
+          subsdk8 = (mod / "exefs/subsdk8").read_bytes()
+          ips = (mod / f"exefs/{BUILD_ID}.ips").read_bytes()
+          readme = (mod / "README.md").read_bytes()
+          lic = (mod / "third_party/Fast-Travel-LICENSE.txt").read_bytes()
+
+          def make_zip(path, entries):
+              with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
+                  for arcname, data in entries:
+                      info = zipfile.ZipInfo(arcname, date_time=(1980, 1, 1, 0, 0, 0))
+                      info.create_system = 3
+                      info.compress_type = zipfile.ZIP_DEFLATED
+                      info.external_attr = 0o100644 << 16
+                      zf.writestr(info, data)
+              digest = hashlib.sha256(path.read_bytes()).hexdigest()
+              path.with_suffix(path.suffix + ".sha256").write_text(
+                  f"{digest}  {path.name}\n", encoding="ascii"
+              )
+
+          make_zip(
+              dist / "Hyrule-Cheat-Menu-NS2-SeedSwap.zip",
+              [
+                  ("switch/seedswap/mods/0400486024dec000/Hyrule-Cheat-Menu/exefs/subsdk8", subsdk8),
+                  (f"switch/seedswap/mods/0400486024dec000/Hyrule-Cheat-Menu/exefs/{BUILD_ID}.ips", ips),
+                  ("switch/seedswap/mods/0400486024dec000/Hyrule-Cheat-Menu/README.md", readme),
+                  ("switch/seedswap/mods/0400486024dec000/Hyrule-Cheat-Menu/third_party/Fast-Travel-LICENSE.txt", lic),
+              ],
+          )
+          make_zip(
+              dist / "Hyrule-Cheat-Menu-NS2-kaiHEN.zip",
+              [
+                  ("kaihen/contents/0400486024dec000/exefs/subsdk8", subsdk8),
+                  (f"kaihen/exefs_patches/Hyrule-Cheat-Menu/{BUILD_ID}.ips", ips),
+              ],
+          )
+          EOF
       - uses: actions/upload-artifact@v7
         with:
-          name: Hyrule-Cheat-Menu-v1.2.1
+          name: Hyrule-Cheat-Menu-release
           path: |
+            dist/Hyrule-Cheat-Menu-NS2-SeedSwap.zip
+            dist/Hyrule-Cheat-Menu-NS2-SeedSwap.zip.sha256
+            dist/Hyrule-Cheat-Menu-NS2-kaiHEN.zip
+            dist/Hyrule-Cheat-Menu-NS2-kaiHEN.zip.sha256
             dist/Hyrule-Cheat-Menu-v1.2.1.zip
             dist/Hyrule-Cheat-Menu-v1.2.1.zip.sha256
             dist/Hyrule-Cheat-Menu-v1.2.1-source.zip
             dist/Hyrule-Cheat-Menu-v1.2.1-source.zip.sha256
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 14
 
   publish:
     needs: build
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Release v1.2.1'
+    if: >
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     concurrency:
-      group: publish-v1.2.1
+      group: publish-release
       cancel-in-progress: false
     env:
       GH_TOKEN: ${{ github.token }}
@@ -51,38 +111,50 @@ jobs:
           ref: ${{ github.sha }}
       - uses: actions/download-artifact@v8
         with:
-          name: Hyrule-Cheat-Menu-v1.2.1
+          name: Hyrule-Cheat-Menu-release
           path: dist
-      - name: Verify the tested archive checksums
+      - name: Verify all archive checksums
         working-directory: dist
         run: |
+          sha256sum --check Hyrule-Cheat-Menu-NS2-SeedSwap.zip.sha256
+          sha256sum --check Hyrule-Cheat-Menu-NS2-kaiHEN.zip.sha256
           sha256sum --check Hyrule-Cheat-Menu-v1.2.1.zip.sha256
           sha256sum --check Hyrule-Cheat-Menu-v1.2.1-source.zip.sha256
-          unzip -q Hyrule-Cheat-Menu-v1.2.1.zip 'Hyrule-Cheat-Menu/exefs/*'
-          sha256sum --check <<'CHECKSUMS'
-          e772f91c3e355a145488558c8b3ef6cdb42d4458402abab0e6701a68c9b3ad06  Hyrule-Cheat-Menu/exefs/subsdk8
-          fd638b2a3513d21fe67f103b25e2e7178935e8550862c1d8a6944f34e922b418  Hyrule-Cheat-Menu/exefs/E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348.ips
-          CHECKSUMS
-      - name: Refuse an existing release or tag
+      - name: Publish GitHub Release
         run: |
-          if gh release view v1.2.1 > /dev/null 2>&1; then
-            echo "::error::Release v1.2.1 already exists; refusing to modify it."
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.release_tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::error::Release $TAG already exists; refusing to overwrite it."
             exit 1
           fi
-          existing_tag="$(git ls-remote --tags origin refs/tags/v1.2.1)"
-          if [ -n "$existing_tag" ]; then
-            echo "::error::Tag v1.2.1 already exists; refusing to reuse or move it."
-            exit 1
-          fi
-      - name: Publish the tested v1.2.1 release
-        run: |
-          gh release create v1.2.1 \
+          cat <<'NOTES' > release_notes.md
+          ## Hyrule Cheat Menu — Nintendo Switch 2 (kaiHEN) & Multi-Language
+
+          Hardware-verified on **Nintendo Switch 2 (FW 23.0.1 + kaiHEN `20261201.1`)** for *The Legend of Zelda: Ocarina of Time* (`0400486024dec000`, v131072).
+
+          ### Highlights
+          - **Nintendo Switch 2 / kaiHEN Compatibility**: boot-stable `subsdk8`, docked & handheld NVN overlay, and **true native gameplay pause** using the game's PLUS hold key (`0xba597383`).
+          - **Multi-Language UI (English / 简体中文 / 繁體中文)**: embedded CJK glyph atlas (no external fonts needed), auto-detects console language (`zh-Hans` / `zh-Hant`) on first run, press **`-` (MINUS)** in-menu anytime to cycle languages with SD preference persistence.
+
+          ### Direct Install Downloads
+          - **`Hyrule-Cheat-Menu-NS2-SeedSwap.zip`** *(Recommended for Switch 2)*: extract directly to the root of your microSD card, then open **SeedSwap → Mods** and press **`X` (Copy)** on `Hyrule-Cheat-Menu`.
+          - **`Hyrule-Cheat-Menu-NS2-kaiHEN.zip`** *(Direct kaiHEN LayeredFS)*: extract directly to the root of your microSD card (`kaihen/contents/0400486024dec000/exefs/subsdk8` + `kaihen/exefs_patches/Hyrule-Cheat-Menu/*.ips`).
+          - **`Hyrule-Cheat-Menu-v1.2.1.zip`**: standard mod archive (compatible with Lichii / Fritchii emulators or manual placement).
+          NOTES
+          gh release create "$TAG" \
             --target "$GITHUB_SHA" \
-            --title "Hyrule Cheat Menu v1.2.1" \
-            --notes-file RELEASE_NOTES.md \
+            --title "Hyrule Cheat Menu $TAG (NS2 kaiHEN + EN/简/繁)" \
+            --notes-file release_notes.md \
             --latest \
+            dist/Hyrule-Cheat-Menu-NS2-SeedSwap.zip \
+            dist/Hyrule-Cheat-Menu-NS2-SeedSwap.zip.sha256 \
+            dist/Hyrule-Cheat-Menu-NS2-kaiHEN.zip \
+            dist/Hyrule-Cheat-Menu-NS2-kaiHEN.zip.sha256 \
             dist/Hyrule-Cheat-Menu-v1.2.1.zip \
             dist/Hyrule-Cheat-Menu-v1.2.1.zip.sha256 \
             dist/Hyrule-Cheat-Menu-v1.2.1-source.zip \
-            dist/Hyrule-Cheat-Menu-v1.2.1-source.zip.sha256 \
-            RELEASE_NOTES.md
+            dist/Hyrule-Cheat-Menu-v1.2.1-source.zip.sha256

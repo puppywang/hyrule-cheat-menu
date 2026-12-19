@@ -18,6 +18,7 @@ enum Support { UNSUPPORTED, EXPERIMENTAL, VERIFIED };
 enum Button {
     CONFIRM = 1u << 0, BACK = 1u << 1, R3 = 1u << 5,
     AGE = 1u << 2, FAVORITE = 1u << 3, TAB_LEFT = 1u << 6, TAB_RIGHT = 1u << 7,
+    MINUS = 1u << 11,
     LEFT = 1u << 12, UP = 1u << 13, RIGHT = 1u << 14, DOWN = 1u << 15,
 };
 

@@ -1,4 +1,4 @@
-> **v1.2.1** · [Releases](https://github.com/fxbiidev/hyrule-cheat-menu/releases) · [Test report](TEST_REPORT.md) · [Release readiness](RELEASE_READINESS.md)
+> **v1.2.1 (NS2 kaiHEN + Multi-Language)** · [Releases](https://github.com/puppywang/hyrule-cheat-menu/releases) · [Test report](TEST_REPORT.md) · [Release readiness](RELEASE_READINESS.md)
 
 <div align="center">
 
@@ -6,13 +6,16 @@
 
 **STANDALONE CHEAT MENU FOR OOTR**
 
-`v1.2.1` · `Lichii Build 177` · `Displayed update 2.0.0` · `Windows`
+`v1.2.1` · `Nintendo Switch 2 (kaiHEN)` · `Lichii Build 177` · `English / 简体中文 / 繁體中文`
 
-**Created by fxbii.dev**
+**Created by fxbii.dev · NS2 kaiHEN & Multi-Language Fork**
 
-[Features](#features) · [Installation](#installation) · [Controls](#controls) · [Support](#support--bug-reports)
+[Features](#features) · [Multi-Language](#multi-language-support) · [Switch 2 Installation](#nintendo-switch-2-kaihen-installation) · [Controls](#controls) · [Support](#support--bug-reports)
 
 </div>
+
+> **Nintendo Switch 2 (kaiHEN) Ready & Multi-Language (EN / 简体中文 / 繁體中文)**  
+> This fork is hardware-verified on **Nintendo Switch 2 (FW 23.0.1 + kaiHEN `20261201.1`)** with native gameplay pause (`0xba597383`), docked & handheld NVN overlay rendering, and built-in **English / 简体中文 / 繁體中文** UI switching (**press `-` (MINUS)** inside the menu). See [NS2-KAIHEN-INTEGRATION.md](NS2-KAIHEN-INTEGRATION.md) for technical details.
 
 Hyrule Cheat Menu runs inside the supported Ocarina of Time remake as an ExeFS add-on. Press **R3** during gameplay to open the menu. Its Emerald & Gold interface has three main tabs: **CHEATS | FAST TRAVEL | ITEM MANAGER**. The game uses its native gameplay pause while the menu is open. The mod adds no persistent HUD, telemetry, updater or external trainer.
 
@@ -69,13 +72,27 @@ These captures retain their original v1.0.0/RC binary provenance. They are not n
 
 </details>
 
+## Multi-Language Support
+
+Hyrule Cheat Menu includes built-in localization for three languages with an embedded pre-rendered CJK glyph atlas (no external font files required):
+
+- **English** (`EN`)
+- **简体中文** (`简体` — Simplified Chinese)
+- **繁體中文** (`繁體` — Traditional Chinese)
+
+**How to switch languages:**
+- On first launch without an existing SD preference file, the menu automatically matches the console's system language (`zh-Hans` → 简体中文, `zh-Hant` → 繁體中文, otherwise English).
+- While the menu is open, press **`-` (MINUS)** at any time to cycle **`EN → 简体 → 繁體`** (shown in the top-right `[-] EN / 简体 / 繁體` badge).
+- The selected language is saved automatically to `sdmc:/Hyrule-Cheat-Menu/preferences-{a,b}.bin` and restored on subsequent launches.
+
 ## Compatibility
 
 | Component | Target |
 |---|---|
+| Real console target | **Nintendo Switch 2 (FW 23.0.1) + kaiHEN (`20261201.1`)** — hardware-verified (docked & handheld, native PLUS pause `0xba597383`) |
 | Current emulator target | Lichii Build 177 on Windows |
 | High Refresh compatibility | Fritchii v6.1 on Windows |
-| Current library update label | 2.0.0 |
+| Current library update label | 2.0.0 (`v131072`) |
 | Title ID | `0400486024DEC000` |
 | Main Build ID | `E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348` |
 | Pinned compressed main SHA-256 | `7db9ddfda088c22d219ef13496decd7077c68cd67d4b37f53f4ac46a082768f2` |
@@ -87,6 +104,52 @@ The IPS filename gates loading by Build ID. Runtime title/layout and function si
 Fritchii v6.1's **Ctrl+U** High Refresh toggle works with this release on the pinned game executable. When upgrading from v1.2.0, replace both ExeFS files and check that the game has only one enabled copy of Hyrule Cheat Menu. A leftover v1.2.0 IPS can still block Fritchii's timing patches. See [the test report](TEST_REPORT.md) for the verification scope.
 
 ## Installation
+
+### Nintendo Switch 2 (kaiHEN) Installation
+
+Both **SeedSwap Mods** and **direct kaiHEN LayeredFS** installation are supported on Switch 2 (`0400486024dec000`).  
+*(支持通过 **SeedSwap Mods** 托管一键开关，或直接复制到 **kaiHEN LayeredFS** 目录安装。)*
+
+#### Method 1: Install via SeedSwap (Recommended / 推荐)
+
+Download **`Hyrule-Cheat-Menu-NS2-SeedSwap.zip`** from [Releases](https://github.com/puppywang/hyrule-cheat-menu/releases) and extract it directly to the **root of your microSD card** (or copy `Hyrule-Cheat-Menu/` from `Hyrule-Cheat-Menu-v1.2.1.zip` into the path below):
+
+```text
+sdmc:/switch/seedswap/mods/0400486024dec000/
+└── Hyrule-Cheat-Menu/
+    └── exefs/
+        ├── subsdk8
+        └── E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348.ips
+```
+
+1. Launch **SeedSwap** on your Switch 2 and switch to the **Mods** tab.
+2. Select **Ocarina of Time** → **`Hyrule-Cheat-Menu`**, ensure it is enabled (**`A`**), and press **`X` (Copy)** so SeedSwap deploys the files into `/kaihen/contents/0400486024dec000/` and `/kaihen/exefs_patches/`.
+3. Launch the game, load a save, and press **R3** during gameplay to open the menu (press **`-`** to switch between `EN / 简体 / 繁體`).
+4. To disable or uninstall cleanly later, simply toggle it off and press **`X`** in SeedSwap's **Mods** tab.
+
+#### Method 2: Direct Copy to kaiHEN LayeredFS Directory
+
+Download **`Hyrule-Cheat-Menu-NS2-kaiHEN.zip`** from [Releases](https://github.com/puppywang/hyrule-cheat-menu/releases) and extract it directly to the **root of your microSD card**, or copy both files manually to:
+
+```text
+sdmc:/
+└── kaihen/
+    ├── contents/
+    │   └── 0400486024dec000/
+    │       └── exefs/
+    │           └── subsdk8
+    └── exefs_patches/
+        └── Hyrule-Cheat-Menu/
+            └── E0F3CCFAF50065AE4EA01EB5AEB13B1A45DA3348.ips
+```
+
+> **Notes for Switch 2 / kaiHEN:**
+> - **Title ID folder must be lowercase** (`0400486024dec000`).
+> - On kaiHEN, `subsdk8` is loaded automatically by the system loader from `exefs/subsdk8`; make sure no other mod also uses `exefs/subsdk8` for this title.
+> - Do not mix Method 1 and Method 2 manually—if you switch to SeedSwap Mods management later, remove any manually copied `exefs/subsdk8` first so SeedSwap owns the file cleanly.
+> - Preferences (language, Favorites, speed/damage settings) are stored on the SD card at `sdmc:/Hyrule-Cheat-Menu/preferences-{a,b}.bin`.
+
+### Emulator Installation (Lichii / Fritchii on Windows)
 
 1. Close the game. Back up your saves using the procedure below.
 2. In Lichii or Fritchii, right-click the supported game and choose **Open Mod Data Location**.
@@ -121,6 +184,7 @@ Labels refer to logical game inputs after Lichii's configured controller mapping
 | Input | Action |
 |---|---|
 | R3 | Open / close; reverses the current menu transition |
+| `-` (MINUS) | Cycle UI language (`EN` → `简体中文` → `繁體中文`), persisted to SD preferences |
 | D-pad Up / Down | Select; wraps and repeats when held |
 | A / confirm | Toggle, expand, select or confirm |
 | B / back | Cancel confirmation; collapse a travel/item category or its parent; close from a collapsed root header |

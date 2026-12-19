@@ -8,6 +8,8 @@ uintptr_t main_base;
 bool mapped(uintptr_t a, size_t n, unsigned p) { (void)a; (void)n; (void)p; return false; }
 uintptr_t runtime_symbol(const char *s) { (void)s; return 0; }
 void debug_log(const char *s) { (void)s; }
+void debug_hex(const char *s, uintptr_t v) { (void)s; (void)v; }
+uint64_t monotonic_ms(void) { return 0; }
 const char *storage_status(void) { return "Software fixture; no storage access."; }
 #include "../src/overlay.c"
 
@@ -180,6 +182,8 @@ static void cache_revision_checks(void) {
         require(published == baseline, "Restored state failed to restore cache identity: " #member); \
     } while (0)
     CHECK_CHANGE(damage, 1);
+    CHECK_CHANGE(preferences.language, LANG_ZH_CN);
+    CHECK_CHANGE(preferences.language, LANG_ZH_TW);
     CHECK_CHANGE(enabled, menu.enabled ^ (1u << ONE_HIT));
     CHECK_CHANGE(enabled, menu.enabled ^ (1u << INCREASED_LUCK));
     CHECK_CHANGE(tab, MENU_ITEMS);
@@ -275,5 +279,36 @@ int main(void) {
     }
     require(ownership_frames[0] != ownership_frames[1], "Owned and unowned equipment produced identical frames");
     require(ownership_frames[2] != ownership_frames[3], "Add and remove equipment confirmations produced identical frames");
-    printf("Production software panel: six scales, four formats, %u states including Increased Luck, first-seed-bag context/confirmation, ownership/draft/confirmation cache invalidation, buffer guards and exact 85%% blending passed (not a display test).\n", FIXTURE_STATES);
+    // Verify multi-language rendering (EN / zh-CN / zh-TW) across all three tabs and scales without buffer overrun.
+    {
+        uint32_t lang_hashes[LANG_COUNT] = {0};
+        for (unsigned scale = 1; scale <= MAX_SCALE; ++scale) {
+            size_t count = WIDTH * HEIGHT * scale * scale;
+            uint32_t *allocation = malloc((count + 32) * sizeof(uint32_t));
+            require(allocation != 0, "i18n fixture allocation failed");
+            for (size_t i = 0; i < count + 32; ++i) allocation[i] = 0xdeadbeef;
+            Canvas canvas = {allocation + 16, (int)scale, RGBA8};
+            for (unsigned lang = 0; lang < LANG_COUNT; ++lang) {
+                for (unsigned st = 0; st < 3; ++st) {
+                    unsigned state = st == 0 ? 0 : st == 1 ? 13 : 9;
+                    Menu menu = fixture_menu(state);
+                    menu.preferences.language = lang;
+                    overlay_publish(&menu, ALL_AVAILABLE, 0);
+                    draw_panel(&canvas, 175);
+                    guards(allocation, count);
+                    if (scale == 2 && st == 0) {
+                        uint32_t hash = 2166136261u;
+                        for (size_t i = 0; i < count; ++i) hash = (hash ^ canvas.pixels[i]) * 16777619u;
+                        lang_hashes[lang] = hash;
+                    }
+                }
+            }
+            free(allocation);
+        }
+        require(lang_hashes[LANG_EN] != lang_hashes[LANG_ZH_CN] &&
+                lang_hashes[LANG_ZH_CN] != lang_hashes[LANG_ZH_TW] &&
+                lang_hashes[LANG_EN] != lang_hashes[LANG_ZH_TW],
+                "EN, zh-CN and zh-TW frames must render distinct localized UI");
+    }
+    printf("Production software panel: six scales, four formats, %u states including Increased Luck, first-seed-bag context/confirmation, ownership/draft/confirmation cache invalidation, EN/zh-CN/zh-TW localization, buffer guards and exact 85%% blending passed (not a display test).\n", FIXTURE_STATES);
 }
